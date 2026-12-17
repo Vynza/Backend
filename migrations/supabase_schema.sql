@@ -3,6 +3,7 @@
 -- ============================================================
 
 -- 1. Drop existing tables if needed (Clean setup)
+DROP TABLE IF EXISTS playback_state CASCADE;
 DROP TABLE IF EXISTS listening_history CASCADE;
 DROP TABLE IF EXISTS favorites CASCADE;
 DROP TABLE IF EXISTS playlist_songs CASCADE;
@@ -128,3 +129,12 @@ SELECT setval('users_id_seq', (SELECT MAX(id) FROM users));
 SELECT setval('artists_id_seq', (SELECT MAX(id) FROM artists));
 SELECT setval('albums_id_seq', (SELECT MAX(id) FROM albums));
 SELECT setval('songs_id_seq', (SELECT MAX(id) FROM songs));
+
+CREATE TABLE IF NOT EXISTS playback_state (
+ user_id BIGINT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+ payload TEXT NOT NULL,
+ revision BIGINT NOT NULL DEFAULT 1
+);
+CREATE INDEX IF NOT EXISTS listening_history_user_id_id ON listening_history(user_id,id);
+ALTER TABLE playback_state ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON playback_state FROM anon, authenticated;

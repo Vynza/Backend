@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"crypto/rand"
 	"database/sql"
 	"fmt"
 	"log"
@@ -10,8 +11,8 @@ import (
 
 	"vynza-backend/internal/model"
 
-	"golang.org/x/crypto/bcrypt"
 	_ "github.com/lib/pq"
+	"golang.org/x/crypto/bcrypt"
 	_ "modernc.org/sqlite"
 )
 
@@ -133,13 +134,35 @@ func initSchemaSQLite(db *sql.DB) error {
 		song_id INTEGER NOT NULL REFERENCES songs(id) ON DELETE CASCADE,
 		played_at DATETIME DEFAULT CURRENT_TIMESTAMP
 	);
+CREATE TABLE IF NOT EXISTS playback_state (
+ user_id BIGINT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+ payload TEXT NOT NULL,
+ revision BIGINT NOT NULL DEFAULT 1
+);
+CREATE INDEX IF NOT EXISTS listening_history_user_id_id ON listening_history(user_id,id);
 	`
 	_, err := db.Exec(schema)
 	if err != nil {
 		return err
 	}
+	var hasLyrics int
+	if err := db.QueryRow("SELECT COUNT(*) FROM pragma_table_info('songs') WHERE name='lyrics'").Scan(&hasLyrics); err != nil {
+		return err
+	}
+	if hasLyrics == 0 {
+		if _, err := db.Exec("ALTER TABLE songs ADD COLUMN lyrics TEXT DEFAULT ''"); err != nil {
+			return err
+		}
+	}
 	seedInitialData(db)
 	return nil
+}
+
+func seedPassword(key string) string {
+	if pwd := os.Getenv(key); pwd != "" {
+		return pwd
+	}
+	return rand.Text()
 }
 
 func seedInitialData(db *sql.DB) {
@@ -151,8 +174,8 @@ func seedInitialData(db *sql.DB) {
 			return string(bytes)
 		}
 
-		adminHash := hashPassword("Admin12345!")
-		userHash := hashPassword("User12345!")
+		adminHash := hashPassword(seedPassword("VYNZA_SEED_ADMIN_PASSWORD"))
+		userHash := hashPassword(seedPassword("VYNZA_SEED_USER_PASSWORD"))
 
 		_, _ = db.Exec(`
 			INSERT INTO users (username, email, password, role, avatar_url) VALUES 
@@ -269,7 +292,7 @@ func (db *DB) GetAllUsers() ([]model.User, error) {
 func (db *DB) GetSongs(search, genre string, artistID int64) ([]model.Song, error) {
 	query := `
 		SELECT s.id, s.title, s.artist_id, a.name, s.album_id, COALESCE(al.title, ''), 
-		       s.duration, s.genre, s.audio_url, s.cover_url, s.play_count, s.created_at
+		       s.duration, s.genre, s.audio_url, s.cover_url, s.play_count, COALESCE(s.lyrics,''), s.created_at
 		FROM songs s
 		JOIN artists a ON s.artist_id = a.id
 		LEFT JOIN albums al ON s.album_id = al.id
@@ -280,12 +303,12 @@ func (db *DB) GetSongs(search, genre string, artistID int64) ([]model.Song, erro
 	if search != "" {
 		pattern := "%" + search + "%"
 		if db.Driver == "postgres" {
-			query += fmt.Sprintf(" AND (s.title ILIKE $%d OR a.name ILIKE $%d)", idx, idx+1)
-			idx += 2
+			query += fmt.Sprintf(" AND (s.title ILIKE $%d OR a.name ILIKE $%d OR al.title ILIKE $%d OR s.genre ILIKE $%d)", idx, idx+1, idx+2, idx+3)
+			idx += 4
 		} else {
-			query += " AND (s.title LIKE ? OR a.name LIKE ?)"
+			query += " AND (s.title LIKE ? OR a.name LIKE ? OR al.title LIKE ? OR s.genre LIKE ?)"
 		}
-		args = append(args, pattern, pattern)
+		args = append(args, pattern, pattern, pattern, pattern)
 	}
 	if genre != "" {
 		if db.Driver == "postgres" {
@@ -320,7 +343,7 @@ func (db *DB) GetSongs(search, genre string, artistID int64) ([]model.Song, erro
 		var createdAt interface{}
 		err := rows.Scan(
 			&s.ID, &s.Title, &s.ArtistID, &s.ArtistName, &s.AlbumID, &albumTitle,
-			&s.Duration, &s.Genre, &s.AudioURL, &s.CoverURL, &s.PlayCount, &createdAt,
+			&s.Duration, &s.Genre, &s.AudioURL, &s.CoverURL, &s.PlayCount, &s.Lyrics, &createdAt,
 		)
 		if err == nil {
 			s.AlbumTitle = albumTitle
@@ -337,7 +360,7 @@ func (db *DB) GetSongByID(id int64) (*model.Song, error) {
 	}
 	query := fmt.Sprintf(`
 		SELECT s.id, s.title, s.artist_id, a.name, s.album_id, COALESCE(al.title, ''), 
-		       s.duration, s.genre, s.audio_url, s.cover_url, s.play_count, s.created_at
+		       s.duration, s.genre, s.audio_url, s.cover_url, s.play_count, COALESCE(s.lyrics,''), s.created_at
 		FROM songs s
 		JOIN artists a ON s.artist_id = a.id
 		LEFT JOIN albums al ON s.album_id = al.id
@@ -350,7 +373,7 @@ func (db *DB) GetSongByID(id int64) (*model.Song, error) {
 	var createdAt interface{}
 	err := row.Scan(
 		&s.ID, &s.Title, &s.ArtistID, &s.ArtistName, &s.AlbumID, &albumTitle,
-		&s.Duration, &s.Genre, &s.AudioURL, &s.CoverURL, &s.PlayCount, &createdAt,
+		&s.Duration, &s.Genre, &s.AudioURL, &s.CoverURL, &s.PlayCount, &s.Lyrics, &createdAt,
 	)
 	if err != nil {
 		return nil, err
@@ -574,7 +597,7 @@ func (db *DB) GetPlaylistDetails(playlistID int64) (*model.Playlist, error) {
 
 	songsQuery := fmt.Sprintf(`
 		SELECT s.id, s.title, s.artist_id, a.name, s.album_id, COALESCE(al.title, ''), 
-		       s.duration, s.genre, s.audio_url, s.cover_url, s.play_count, s.created_at
+		       s.duration, s.genre, s.audio_url, s.cover_url, s.play_count, COALESCE(s.lyrics,''), s.created_at
 		FROM playlist_songs ps
 		JOIN songs s ON ps.song_id = s.id
 		JOIN artists a ON s.artist_id = a.id
@@ -590,7 +613,7 @@ func (db *DB) GetPlaylistDetails(playlistID int64) (*model.Playlist, error) {
 			var s model.Song
 			var albumTitle string
 			var scDate interface{}
-			if err := rows.Scan(&s.ID, &s.Title, &s.ArtistID, &s.ArtistName, &s.AlbumID, &albumTitle, &s.Duration, &s.Genre, &s.AudioURL, &s.CoverURL, &s.PlayCount, &scDate); err == nil {
+			if err := rows.Scan(&s.ID, &s.Title, &s.ArtistID, &s.ArtistName, &s.AlbumID, &albumTitle, &s.Duration, &s.Genre, &s.AudioURL, &s.CoverURL, &s.PlayCount, &s.Lyrics, &scDate); err == nil {
 				s.AlbumTitle = albumTitle
 				p.Songs = append(p.Songs, s)
 			}
@@ -608,7 +631,7 @@ func (db *DB) GetUserFavorites(userID int64) ([]model.Song, error) {
 	}
 	query := fmt.Sprintf(`
 		SELECT s.id, s.title, s.artist_id, a.name, s.album_id, COALESCE(al.title, ''), 
-		       s.duration, s.genre, s.audio_url, s.cover_url, s.play_count, s.created_at
+		       s.duration, s.genre, s.audio_url, s.cover_url, s.play_count, COALESCE(s.lyrics,''), s.created_at
 		FROM favorites f
 		JOIN songs s ON f.song_id = s.id
 		JOIN artists a ON s.artist_id = a.id
@@ -628,7 +651,7 @@ func (db *DB) GetUserFavorites(userID int64) ([]model.Song, error) {
 		var s model.Song
 		var albumTitle string
 		var scDate interface{}
-		if err := rows.Scan(&s.ID, &s.Title, &s.ArtistID, &s.ArtistName, &s.AlbumID, &albumTitle, &s.Duration, &s.Genre, &s.AudioURL, &s.CoverURL, &s.PlayCount, &scDate); err == nil {
+		if err := rows.Scan(&s.ID, &s.Title, &s.ArtistID, &s.ArtistName, &s.AlbumID, &albumTitle, &s.Duration, &s.Genre, &s.AudioURL, &s.CoverURL, &s.PlayCount, &s.Lyrics, &scDate); err == nil {
 			s.AlbumTitle = albumTitle
 			songs = append(songs, s)
 		}

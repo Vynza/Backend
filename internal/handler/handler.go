@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -19,6 +20,12 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"golang.org/x/crypto/bcrypt"
 )
+
+var audioClient = func() *http.Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.ResponseHeaderTimeout = 15 * time.Second
+	return &http.Client{Transport: transport}
+}()
 
 type Handler struct {
 	cfg  *config.Config
@@ -177,6 +184,9 @@ func (h *Handler) GetSongs(w http.ResponseWriter, r *http.Request) {
 		sendError(w, http.StatusInternalServerError, "Failed to fetch songs")
 		return
 	}
+	for i := range songs {
+		h.qualities(&songs[i])
+	}
 	sendJSON(w, http.StatusOK, songs)
 }
 
@@ -186,7 +196,20 @@ func (h *Handler) GetSongByID(w http.ResponseWriter, r *http.Request, id int64) 
 		sendError(w, http.StatusNotFound, "Song not found")
 		return
 	}
+	h.qualities(song)
 	sendJSON(w, http.StatusOK, song)
+}
+
+func (h *Handler) qualities(song *model.Song) {
+	if strings.HasPrefix(song.AudioURL, "http") {
+		return
+	}
+	for _, rate := range []string{"96", "160", "320"} {
+		path := filepath.Join(h.cfg.UploadAudio, "variants", rate, filepath.Base(song.AudioURL)+".mp3")
+		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
+			song.Qualities = append(song.Qualities, rate)
+		}
+	}
 }
 
 func (h *Handler) StreamSong(w http.ResponseWriter, r *http.Request, id int64) {
@@ -196,16 +219,56 @@ func (h *Handler) StreamSong(w http.ResponseWriter, r *http.Request, id int64) {
 		return
 	}
 
-	h.repo.IncrementPlayCount(id)
+	quality := r.URL.Query().Get("quality")
+	if quality != "" && quality != "original" {
+		h.qualities(song)
+		if !slices.Contains(song.Qualities, quality) {
+			sendError(w, 404, "Quality unavailable")
+			return
+		}
+	}
+	if head := r.Header.Get("Range"); head == "" || strings.HasPrefix(head, "bytes=0-") {
+		h.repo.IncrementPlayCount(id)
+	}
 
-	// If remote URL (HTTP/HTTPS), redirect or stream
+	// If remote URL (HTTP/HTTPS), proxy stream so CORS & WebAudio DSP work seamlessly
 	if strings.HasPrefix(song.AudioURL, "http://") || strings.HasPrefix(song.AudioURL, "https://") {
-		http.Redirect(w, r, song.AudioURL, http.StatusTemporaryRedirect)
+		req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, song.AudioURL, nil)
+		if err != nil {
+			sendError(w, http.StatusBadGateway, "Invalid remote audio URL")
+			return
+		}
+		if rangeHeader := r.Header.Get("Range"); rangeHeader != "" {
+			req.Header.Set("Range", rangeHeader)
+		}
+
+		// Limit the wait for response headers, not the duration of playback.
+		client := audioClient
+		resp, err := client.Do(req)
+		if err != nil {
+			sendError(w, http.StatusBadGateway, "Failed to reach remote audio source")
+			return
+		}
+		defer resp.Body.Close()
+
+		for _, hKey := range []string{"Content-Type", "Content-Length", "Content-Range", "Accept-Ranges"} {
+			if val := resp.Header.Get(hKey); val != "" {
+				w.Header().Set(hKey, val)
+			}
+		}
+		if w.Header().Get("Content-Type") == "" {
+			w.Header().Set("Content-Type", "audio/mpeg")
+		}
+		w.WriteHeader(resp.StatusCode)
+		_, _ = io.Copy(w, resp.Body)
 		return
 	}
 
 	// Local file streaming with HTTP Range support
 	filePath := filepath.Join(h.cfg.UploadAudio, filepath.Base(song.AudioURL))
+	if quality != "" && quality != "original" {
+		filePath = filepath.Join(h.cfg.UploadAudio, "variants", quality, filepath.Base(song.AudioURL)+".mp3")
+	}
 	file, err := os.Open(filePath)
 	if err != nil {
 		sendError(w, http.StatusNotFound, "Audio file not found on disk")
@@ -442,9 +505,14 @@ func (h *Handler) AdminCreateSong(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) AdminDeleteSong(w http.ResponseWriter, r *http.Request, id int64) {
+	song, _ := h.repo.GetSongByID(id)
 	if err := h.repo.DeleteSong(id); err != nil {
 		sendError(w, http.StatusInternalServerError, "Failed to delete song")
 		return
+	}
+	if song != nil && strings.HasPrefix(song.AudioURL, "/uploads/audio/") {
+		localPath := filepath.Join(h.cfg.UploadAudio, filepath.Base(song.AudioURL))
+		_ = os.Remove(localPath)
 	}
 	sendJSON(w, http.StatusOK, map[string]string{"message": "Song deleted successfully"})
 }
@@ -581,5 +649,202 @@ func (h *Handler) AdminImportArtist(w http.ResponseWriter, r *http.Request) {
 		"artist":          artist,
 		"imported_albums": importedAlbums,
 		"imported_songs":  importedSongs,
+	})
+}
+
+// ImportPersonalSong lets local users upload their own audio files directly into VYNZA.
+func (h *Handler) ImportPersonalSong(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		sendError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+
+	_ = r.ParseMultipartForm(128 << 20) // 128MB max
+
+	file, fileHeader, err := r.FormFile("audio")
+	if err != nil {
+		sendError(w, http.StatusBadRequest, "Audio file is required")
+		return
+	}
+	defer file.Close()
+
+	baseName := filepath.Base(fileHeader.Filename)
+	filename := strconv.FormatInt(time.Now().UnixNano(), 10) + "_" + baseName
+	dstPath := filepath.Join(h.cfg.UploadAudio, filename)
+	dst, err := os.Create(dstPath)
+	if err != nil {
+		sendError(w, http.StatusInternalServerError, "Failed to save audio file")
+		return
+	}
+	defer dst.Close()
+	if _, err := io.Copy(dst, file); err != nil {
+		sendError(w, http.StatusInternalServerError, "Failed to write audio file")
+		return
+	}
+
+	title := strings.TrimSpace(r.FormValue("title"))
+	if title == "" {
+		ext := filepath.Ext(baseName)
+		title = strings.TrimSuffix(baseName, ext)
+	}
+
+	artistName := strings.TrimSpace(r.FormValue("artist_name"))
+	if artistName == "" {
+		artistName = "My Collection"
+	}
+
+	artist := &model.Artist{
+		Name:     artistName,
+		Bio:      "Personal local music collection.",
+		ImageURL: "https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=500",
+	}
+	if err := h.repo.GetOrCreateArtist(artist); err != nil {
+		sendError(w, http.StatusInternalServerError, "Failed to resolve artist")
+		return
+	}
+
+	genre := strings.TrimSpace(r.FormValue("genre"))
+	if genre == "" {
+		genre = "Personal"
+	}
+
+	duration, _ := strconv.Atoi(r.FormValue("duration"))
+	if duration <= 0 {
+		duration = 180
+	}
+
+	coverURL := "https://images.unsplash.com/photo-1614613535308-eb5fbd3d2c17?w=500"
+	coverFile, coverHandler, cerr := r.FormFile("cover")
+	if cerr == nil {
+		defer coverFile.Close()
+		cfilename := strconv.FormatInt(time.Now().UnixNano(), 10) + "_" + filepath.Base(coverHandler.Filename)
+		cdstPath := filepath.Join(h.cfg.UploadCovers, cfilename)
+		if cdst, err := os.Create(cdstPath); err == nil {
+			defer cdst.Close()
+			_, _ = io.Copy(cdst, coverFile)
+			coverURL = "/uploads/covers/" + cfilename
+		}
+	}
+
+	song := model.Song{
+		Title:    title,
+		ArtistID: artist.ID,
+		Duration: duration,
+		Genre:    genre,
+		AudioURL: "/uploads/audio/" + filename,
+		CoverURL: coverURL,
+	}
+
+	if err := h.repo.CreateSong(&song); err != nil {
+		sendError(w, http.StatusInternalServerError, "Failed to save song to catalog")
+		return
+	}
+	song.ArtistName = artist.Name
+	sendJSON(w, http.StatusCreated, song)
+}
+
+// ScanLocalFolder scans a local folder (defaults to Backend/uploads/audio) and imports new audio tracks.
+func (h *Handler) ScanLocalFolder(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		sendError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+
+	var req struct {
+		FolderPath string `json:"folder_path"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+
+	targetDir := strings.TrimSpace(req.FolderPath)
+	if targetDir == "" {
+		targetDir = h.cfg.UploadAudio
+	}
+
+	entries, err := os.ReadDir(targetDir)
+	if err != nil {
+		sendError(w, http.StatusBadRequest, "Cannot read folder: "+err.Error())
+		return
+	}
+
+	existingSongs, _ := h.repo.GetSongs("", "", 0)
+	existingUrls := make(map[string]bool)
+	existingTitles := make(map[string]bool)
+	for _, s := range existingSongs {
+		existingUrls[s.AudioURL] = true
+		existingTitles[strings.ToLower(s.Title)] = true
+	}
+
+	artist := &model.Artist{
+		Name:     "My Local Vault",
+		Bio:      "Imported from local computer folder.",
+		ImageURL: "https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=500",
+	}
+	if err := h.repo.GetOrCreateArtist(artist); err != nil {
+		sendError(w, http.StatusInternalServerError, "Failed to resolve local vault artist")
+		return
+	}
+
+	supportedExts := map[string]bool{".mp3": true, ".wav": true, ".flac": true, ".ogg": true, ".m4a": true}
+	var imported []model.Song
+
+	absTarget, _ := filepath.Abs(targetDir)
+	absUpload, _ := filepath.Abs(h.cfg.UploadAudio)
+	sameDir := strings.EqualFold(absTarget, absUpload)
+
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		ext := strings.ToLower(filepath.Ext(name))
+		if !supportedExts[ext] {
+			continue
+		}
+
+		title := strings.TrimSuffix(name, filepath.Ext(name))
+		audioURL := "/uploads/audio/" + name
+		if existingUrls[audioURL] || existingTitles[strings.ToLower(title)] {
+			continue
+		}
+
+		if !sameDir {
+			srcPath := filepath.Join(targetDir, name)
+			dstName := strconv.FormatInt(time.Now().UnixNano(), 10) + "_" + name
+			dstPath := filepath.Join(h.cfg.UploadAudio, dstName)
+			srcFile, err := os.Open(srcPath)
+			if err != nil {
+				continue
+			}
+			dstFile, err := os.Create(dstPath)
+			if err != nil {
+				srcFile.Close()
+				continue
+			}
+			_, copyErr := io.Copy(dstFile, srcFile)
+			srcFile.Close()
+			dstFile.Close()
+			if copyErr != nil {
+				continue
+			}
+			audioURL = "/uploads/audio/" + dstName
+		}
+
+		song := model.Song{
+			Title:    title,
+			ArtistID: artist.ID,
+			Duration: 180,
+			Genre:    "Local Vault",
+			AudioURL: audioURL,
+			CoverURL: "https://images.unsplash.com/photo-1614613535308-eb5fbd3d2c17?w=500",
+		}
+		if err := h.repo.CreateSong(&song); err == nil {
+			song.ArtistName = artist.Name
+			imported = append(imported, song)
+		}
+	}
+
+	sendJSON(w, http.StatusOK, map[string]interface{}{
+		"imported": len(imported),
+		"songs":    imported,
 	})
 }

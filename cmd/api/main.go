@@ -23,9 +23,18 @@ func main() {
 	}
 	defer db.Close()
 
+	addr := fmt.Sprintf(":%s", cfg.Port)
+	log.Printf("[VYNZA BACKEND] Server listening on %s", addr)
+	if err := http.ListenAndServe(addr, routes(cfg, db)); err != nil {
+		log.Fatalf("Server terminated: %v", err)
+	}
+}
+
+func routes(cfg *config.Config, db *repository.DB) http.Handler {
 	h := handler.New(cfg, db)
 
 	mux := http.NewServeMux()
+	adminAuth := middleware.Auth(cfg.JWTSecret, model.RoleAdmin)
 
 	// Static uploads directory serving
 	fsUploads := http.StripPrefix("/uploads/", http.FileServer(http.Dir("uploads")))
@@ -38,11 +47,13 @@ func main() {
 	})
 
 	// Auth routes
-	mux.HandleFunc("/api/v1/auth/register", h.Register)
-	mux.HandleFunc("/api/v1/auth/login", h.Login)
+	mux.Handle("POST /api/v1/auth/register", middleware.AuthLimit(http.HandlerFunc(h.Register)))
+	mux.Handle("POST /api/v1/auth/login", middleware.AuthLimit(http.HandlerFunc(h.Login)))
 	mux.Handle("/api/v1/auth/me", middleware.Auth(cfg.JWTSecret, model.RoleUser)(http.HandlerFunc(h.Me)))
 
 	// Catalog routes (public)
+	mux.HandleFunc("GET /api/v1/artists/{id}", h.ArtistDetail)
+	mux.HandleFunc("GET /api/v1/albums/{id}", h.AlbumDetail)
 	mux.HandleFunc("/api/v1/artists", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
 			h.GetArtists(w, r)
@@ -67,6 +78,9 @@ func main() {
 		}
 	})
 
+	mux.Handle("POST /api/v1/songs/import", adminAuth(http.HandlerFunc(h.ImportPersonalSong)))
+	mux.Handle("POST /api/v1/songs/scan-local", adminAuth(http.HandlerFunc(h.ScanLocalFolder)))
+
 	mux.HandleFunc("/api/v1/songs/", func(w http.ResponseWriter, r *http.Request) {
 		parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 		// expected: ["api", "v1", "songs", "{id}"] or ["api", "v1", "songs", "{id}", "stream"]
@@ -80,6 +94,10 @@ func main() {
 			if len(parts) == 4 {
 				if r.Method == http.MethodGet {
 					h.GetSongByID(w, r, id)
+				} else if r.Method == http.MethodDelete {
+					adminAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h.AdminDeleteSong(w, r, id) })).ServeHTTP(w, r)
+				} else {
+					http.Error(w, `{"error":"Method not allowed"}`, http.StatusMethodNotAllowed)
 				}
 				return
 			}
@@ -97,6 +115,10 @@ func main() {
 	// User Playlists & Favorites (protected by User auth)
 	userAuth := middleware.Auth(cfg.JWTSecret, model.RoleUser)
 
+	mux.Handle("GET /api/v1/discovery", middleware.OptionalAuth(cfg.JWTSecret)(http.HandlerFunc(h.Discovery)))
+	mux.Handle("PUT /api/v1/profile", userAuth(http.HandlerFunc(h.UpdateProfile)))
+	mux.Handle("/api/v1/playback", userAuth(http.HandlerFunc(h.Playback)))
+	mux.Handle("/api/v1/history", userAuth(http.HandlerFunc(h.History)))
 	mux.Handle("/api/v1/playlists", userAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
 			h.GetPlaylists(w, r)
@@ -116,6 +138,10 @@ func main() {
 				return
 			}
 
+			if !h.OwnsPlaylist(r, pID) {
+				http.NotFound(w, r)
+				return
+			}
 			if len(parts) == 4 && r.Method == http.MethodGet {
 				h.GetPlaylistDetails(w, r, pID)
 				return
@@ -163,7 +189,6 @@ func main() {
 	})))
 
 	// Admin routes (protected by Admin auth)
-	adminAuth := middleware.Auth(cfg.JWTSecret, model.RoleAdmin)
 
 	mux.Handle("/api/v1/admin/stats", adminAuth(http.HandlerFunc(h.GetAdminStats)))
 	mux.Handle("/api/v1/admin/users", adminAuth(http.HandlerFunc(h.GetAdminUsers)))
@@ -201,6 +226,10 @@ func main() {
 				http.Error(w, `{"error":"invalid song id"}`, http.StatusBadRequest)
 				return
 			}
+			if r.Method == http.MethodPut {
+				h.UpdateSong(w, r, id)
+				return
+			}
 			if r.Method == http.MethodDelete {
 				h.AdminDeleteSong(w, r, id)
 				return
@@ -209,11 +238,5 @@ func main() {
 		http.NotFound(w, r)
 	})))
 
-	handlerWithCORS := middleware.CORS(mux)
-
-	addr := fmt.Sprintf(":%s", cfg.Port)
-	log.Printf("[VYNZA BACKEND] Server listening on %s (PID: %d)", addr, 8080)
-	if err := http.ListenAndServe(addr, handlerWithCORS); err != nil {
-		log.Fatalf("Server terminated: %v", err)
-	}
+	return middleware.CORS(mux)
 }

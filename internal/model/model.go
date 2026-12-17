@@ -38,6 +38,8 @@ type Album struct {
 }
 
 type Song struct {
+	Lyrics     string    `json:"lyrics,omitempty"`
+	Qualities  []string  `json:"qualities,omitempty"`
 	ID         int64     `json:"id"`
 	Title      string    `json:"title"`
 	ArtistID   int64     `json:"artist_id"`

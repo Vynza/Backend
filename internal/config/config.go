@@ -1,6 +1,7 @@
 package config
 
 import (
+	"crypto/rand"
 	"os"
 
 	"github.com/joho/godotenv"
@@ -24,7 +25,7 @@ func Load() *Config {
 
 	jwtSecret := os.Getenv("JWT_SECRET")
 	if jwtSecret == "" {
-		jwtSecret = "vynza-super-secret-key-change-in-production-2026"
+		jwtSecret = rand.Text()
 	}
 
 	// Supabase PostgreSQL support:

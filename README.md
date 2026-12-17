@@ -1,93 +1,64 @@
-# Backend
-VYNZA Backend API &amp; Services
-# ⚙️ VYNZA Backend
+# VYNZA Backend
 
-**The core backend services and API for VYNZA.**
+REST API Go untuk katalog, streaming, akun, playlist, favorit, riwayat, rekomendasi dan posisi terakhir. Modul ini menggunakan Go 1.27.3, net/http, JWT dan bcrypt.
 
-VYNZA Backend provides the server-side foundation for the VYNZA music streaming ecosystem. It handles application logic, data management, authentication, and communication with client applications.
+## Jalankan
 
-## 🎯 Responsibilities
-
-- Provide RESTful API services.
-- Handle user authentication and authorization.
-- Manage music and artist metadata.
-- Manage albums and playlists.
-- Process user interactions.
-- Provide data for AndroidApp and WebApp.
-
-## 🚀 Planned Features
-
-- [ ] User authentication and authorization
-- [ ] User management
-- [ ] Music catalog management
-- [ ] Artist and album management
-- [ ] Playlist management
-- [ ] Search API
-- [ ] Music streaming endpoints
-- [ ] Listening history
-- [ ] API documentation
-- [ ] Input validation and error handling
-
-## 🛠️ Tech Stack
-
-- **Language:** Go
-- **Architecture:** REST API
-- **Database:** To be determined
-- **Authentication:** To be determined
-
-## 📁 Project Structure
-
-```text
-Backend/
-├── cmd/
-├── internal/
-│   ├── config/
-│   ├── handler/
-│   ├── middleware/
-│   ├── model/
-│   ├── repository/
-│   └── service/
-├── migrations/
-├── go.mod
-├── go.sum
-└── README.md
+```powershell
+go mod download
+go test -count=1 ./...
+go run -buildvcs=false ./cmd/api
 ```
 
-## ⚙️ Getting Started
+Gunakan `GET /api/v1/health` di port 8085. File audio dan sampul lokal berada di uploads/audio dan uploads/covers. Jangan menjalankan API dari direktori lain jika menggunakan path relatif.
 
-### Prerequisites
+| Variabel | Perilaku |
+| --- | --- |
+| PORT | Default 8085 |
+| DATABASE_URL | URL PostgreSQL. Ketika kosong, backend memakai SQLite |
+| DB_PATH | Lokasi SQLite, default vynza.db |
+| JWT_SECRET | Gunakan nilai acak stabil yang dikelola server. Jika kosong, sesi berakhir setelah restart |
+| VYNZA_SEED_ADMIN_PASSWORD dan VYNZA_SEED_USER_PASSWORD | Hanya dibaca saat mengisi SQLite kosong. Nilai acak digunakan bila tidak disetel |
 
-- Go installed
-- Git installed
-- Database configuration (when implemented)
+## Katalog uji
 
-### Installation
-
-```bash
-git clone https://github.com/VynzaMusic/Backend.git
-cd Backend
+```powershell
+$env:VYNZA_PREVIEW='1'
+go test -run '^TestPreview$' -count=1 -timeout=13m -v ./cmd/api
 ```
 
-### Run
+Server ini hanya mendengarkan 127.0.0.1:18887 selama 12 menit. Empat WAV sintetis berdurasi 14 detik dibuat di direktori sementara. Database berada di memori dan terpisah dari .env. Di terminal WebApp setel `$env:VITE_API_BASE='http://127.0.0.1:18887/api/v1'` sebelum build. Tutup terminal uji untuk melepas variabel.
 
-After the Go module and application entry point have been configured:
+## PostgreSQL dan Supabase
 
-```bash
-go mod tidy
-go run ./cmd/api
+Gunakan DATABASE_URL di lingkungan server atau .env yang diabaikan Git. File supabase_schema.sql untuk instalasi bersih menghapus tabel lama. Jangan menjalankannya untuk upgrade. Pada database yang sudah memiliki songs.lyrics, users, dan listening_history, migrasi tambahan berikut membuat playback_state dan indeks riwayat.
+
+```powershell
+go run -buildvcs=false ./cmd/migrate 002_playback
+$env:VYNZA_CHECK_SCHEMA='1'
+go test -run '^TestDeploymentSchema$' -count=1 ./cmd/api
 ```
 
-## 🔗 Related Projects
+Jalankan migrasi dari root Backend setelah memastikan target benar. Migrasi ditujukan untuk Supabase dengan role anon dan authenticated. Akses langsung kedua role itu ke playback_state dicabut. Backend harus memakai role server yang dapat mengakses tabel. Pemeriksaan skema hanya membaca metadata.
 
-- AndroidApp
-- WebApp
-- AdminDashboard
-- Documentation
+## Endpoint utama
 
-## 📄 License
+Semua jalur diawali /api/v1. Gunakan Authorization Bearer untuk permintaan milik akun. Registrasi dan login memiliki batas masing-masing 20 permintaan per IP per menit per proses.
 
-This project is licensed under the MIT License.
+| Metode dan jalur | Fungsi |
+| --- | --- |
+| POST /auth/register, POST /auth/login, GET /auth/me | Akun dan sesi |
+| PUT /profile | Mengubah username dan avatar_url HTTPS atau kosong |
+| GET /songs, /artists, /albums | Katalog dan filter |
+| GET /artists/{id}, /albums/{id} | Detail artis, album dan daftar lagu |
+| PUT /admin/songs/{id} | Judul dan genre wajib, lirik LRC opsional |
+| GET /songs/{id}/stream | Range dan pilihan quality untuk varian yang tersedia |
+| GET /discovery | Tren tujuh hari serta rekomendasi bila token valid |
+| GET, POST /history | Riwayat dan pencatatan pemutaran |
+| GET, PUT /playback | Posisi dan antrean dengan nomor revisi |
+| GET, POST /playlists | Koleksi pribadi |
+| GET /playlists/{id} | Isi playlist pemilik |
+| POST /playlists/{id}/songs, DELETE /playlists/{id}/songs/{songId} | Mengatur isi playlist |
+| GET /favorites, POST atau DELETE /favorites/{id} | Favorit |
 
----
-
-**VYNZA — Feel Every Beat.**
+Rute admin, impor, pemindaian dan penghapusan katalog membutuhkan peran admin. Lihat LICENSE untuk lisensi.
