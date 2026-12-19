@@ -1,4 +1,4 @@
-// Apply the additive playback migration only when explicitly selected.
+// Apply only explicitly selected migrations.
 package main
 
 import (
@@ -12,15 +12,15 @@ import (
 )
 
 func main() {
-	if len(os.Args) != 2 || os.Args[1] != "002_playback" {
-		log.Fatal("Expected 002_playback")
+	if len(os.Args) != 2 || (os.Args[1] != "002_playback" && os.Args[1] != "003_licenses") {
+		log.Fatal("Expected 002_playback or 003_licenses")
 	}
 	_ = godotenv.Load()
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
 		log.Fatal("Missing DATABASE_URL")
 	}
-	script, err := os.ReadFile("migrations/002_playback.sql")
+	script, err := os.ReadFile("migrations/" + os.Args[1] + ".sql")
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -37,5 +37,5 @@ func main() {
 		}
 		log.Fatal("Migration failed. Check connectivity and schema before retrying.")
 	}
-	log.Print("002_playback committed")
+	log.Print(os.Args[1] + " committed")
 }

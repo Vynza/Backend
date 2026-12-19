@@ -21,11 +21,16 @@ import (
 func TestAdminCatalogUpload(t *testing.T) {
 	password := rand.Text()
 	t.Setenv("VYNZA_SEED_ADMIN_PASSWORD", password)
-	db, err := repository.NewDB("sqlite", ":memory:")
+	path := filepath.Join(t.TempDir(), "catalog.db")
+	db, err := repository.NewDB("sqlite", path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer func() {
+		if db != nil {
+			db.Close()
+		}
+	}()
 	cfg := &config.Config{JWTSecret: rand.Text(), UploadAudio: t.TempDir(), UploadCovers: t.TempDir()}
 	router := routes(cfg, db)
 	request := func(method, path, token, contentType string, body io.Reader, status int) *httptest.ResponseRecorder {
@@ -107,6 +112,42 @@ func TestAdminCatalogUpload(t *testing.T) {
 		t.Fatalf("invalid track: %s", res.Body)
 	}
 	track := "/api/v1/songs/" + strconv.FormatInt(song.ID, 10)
+	cfg.RequireLicense = true
+	if strings.Contains(request("GET", "/api/v1/songs", "", "", nil, 200).Body.String(), "Integration tone") {
+		t.Fatal("pending song published")
+	}
+	licensePath := "/api/v1/admin/licenses/" + strconv.FormatInt(song.ID, 10)
+	grant := `{"holder":"Test studio","evidence":"test-only","expires_at":4102444800}`
+	request("GET", song.AudioURL, "", "", nil, 404)
+	request("GET", track+"/stream", "", "", nil, 404)
+	request("GET", "/api/v1/admin/licenses", listener, "", nil, 403)
+	request("PUT", licensePath, listener, "application/json", strings.NewReader(grant), 403)
+	request("PUT", licensePath, admin, "application/json", strings.NewReader("{}"), 400)
+	request("PUT", licensePath, admin, "application/json", strings.NewReader(grant), 204)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err = repository.NewDB("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	router = routes(cfg, db)
+	detail := request("GET", track, "", "", nil, 200).Body.String()
+	if strings.Contains(detail, song.AudioURL) || !strings.Contains(detail, track+"/stream") {
+		t.Fatal("unexpected audio source after restart")
+	}
+	request("GET", track+"/stream", "", "", nil, 206)
+	request("DELETE", licensePath, admin, "", nil, 204)
+	request("GET", track+"/stream", "", "", nil, 404)
+	if !strings.Contains(request("GET", "/api/v1/admin/licenses", admin, "", nil, 200).Body.String(), "revoked") {
+		t.Fatal("missing revocation")
+	}
+	request("PUT", licensePath, admin, "application/json", strings.NewReader(grant), 204)
+	if _, err := db.Exec("UPDATE song_licenses SET expires_at=1"); err != nil {
+		t.Fatal(err)
+	}
+	request("GET", track+"/stream", "", "", nil, 404)
+	request("PUT", licensePath, admin, "application/json", strings.NewReader(grant), 204)
 	if got := request("GET", track+"/stream", "", "", nil, 206).Body.String(); got != "RIFF" {
 		t.Fatalf("unexpected stream bytes %q", got)
 	}
@@ -122,6 +163,10 @@ func TestAdminCatalogUpload(t *testing.T) {
 		t.Fatal(found.Body)
 	}
 	request("DELETE", "/api/v1/admin/songs/"+strconv.FormatInt(song.ID, 10), admin, "", nil, 200)
+	var remaining int
+	if err := db.QueryRow("SELECT COUNT(*) FROM song_licenses WHERE song_id=?", song.ID).Scan(&remaining); err != nil || remaining != 0 {
+		t.Fatal("license cleanup failed", err)
+	}
 	if _, err := os.Stat(filepath.Join(cfg.UploadAudio, filepath.Base(song.AudioURL))); !os.IsNotExist(err) {
 		t.Fatal("deleted audio still exists")
 	}

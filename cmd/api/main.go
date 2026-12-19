@@ -4,8 +4,10 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"vynza-backend/internal/config"
 	"vynza-backend/internal/handler"
@@ -22,10 +24,14 @@ func main() {
 		log.Fatalf("Failed to initialize database: %v", err)
 	}
 	defer db.Close()
+	if _, err := db.Exec("SELECT song_id, holder, evidence, expires_at, revoked, updated_at FROM song_licenses LIMIT 0"); err != nil {
+		log.Fatal("License registry unavailable. Check server permissions and migration 003_licenses.")
+	}
 
 	addr := fmt.Sprintf(":%s", cfg.Port)
 	log.Printf("[VYNZA BACKEND] Server listening on %s", addr)
-	if err := http.ListenAndServe(addr, routes(cfg, db)); err != nil {
+	server := &http.Server{Addr: addr, Handler: routes(cfg, db), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second}
+	if err := server.ListenAndServe(); err != nil {
 		log.Fatalf("Server terminated: %v", err)
 	}
 }
@@ -36,9 +42,11 @@ func routes(cfg *config.Config, db *repository.DB) http.Handler {
 	mux := http.NewServeMux()
 	adminAuth := middleware.Auth(cfg.JWTSecret, model.RoleAdmin)
 
-	// Static uploads directory serving
-	fsUploads := http.StripPrefix("/uploads/", http.FileServer(http.Dir("uploads")))
-	mux.Handle("/uploads/", fsUploads)
+	profiles := filepath.Join(filepath.Dir(cfg.UploadAudio), "profiles")
+	mux.Handle("/uploads/profiles/", http.StripPrefix("/uploads/profiles/", http.FileServer(http.Dir(profiles))))
+	mux.Handle("GET /api/v1/admin/licenses", adminAuth(http.HandlerFunc(h.Licenses)))
+	mux.Handle("PUT /api/v1/admin/licenses/{id}", adminAuth(http.HandlerFunc(h.SetLicense)))
+	mux.Handle("DELETE /api/v1/admin/licenses/{id}", adminAuth(http.HandlerFunc(h.RevokeLicense)))
 	if cfg.UploadCovers != "" {
 		mux.Handle("/uploads/covers/", http.StripPrefix("/uploads/covers/", http.FileServer(http.Dir(cfg.UploadCovers))))
 	}

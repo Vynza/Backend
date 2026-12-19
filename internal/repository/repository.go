@@ -154,6 +154,9 @@ CREATE INDEX IF NOT EXISTS listening_history_user_id_id ON listening_history(use
 			return err
 		}
 	}
+	if _, err := db.Exec(LicenseSchema); err != nil {
+		return err
+	}
 	seedInitialData(db)
 	return nil
 }

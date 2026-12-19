@@ -38,7 +38,7 @@ func (h *Handler) ArtistDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	slices.SortStableFunc(songs, func(a, b model.Song) int { return cmp.Compare(b.PlayCount, a.PlayCount) })
-	sendJSON(w, 200, map[string]any{"artist": artists[i], "albums": albums, "songs": songs})
+	sendJSON(w, 200, map[string]any{"artist": artists[i], "albums": albums, "songs": h.published(songs)})
 }
 
 func (h *Handler) AlbumDetail(w http.ResponseWriter, r *http.Request) {
@@ -63,7 +63,7 @@ func (h *Handler) AlbumDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	songs = slices.DeleteFunc(songs, func(s model.Song) bool { return s.AlbumID == nil || *s.AlbumID != id })
-	sendJSON(w, 200, map[string]any{"album": albums[i], "songs": songs})
+	sendJSON(w, 200, map[string]any{"album": albums[i], "songs": h.published(songs)})
 }
 
 func (h *Handler) UpdateSong(w http.ResponseWriter, r *http.Request, id int64) {
@@ -90,5 +90,11 @@ func (h *Handler) UpdateSong(w http.ResponseWriter, r *http.Request, id int64) {
 		sendError(w, 404, "Track not found")
 		return
 	}
-	h.GetSongByID(w, r, id)
+	updated, err := h.repo.GetSongByID(id)
+	if err != nil {
+		sendError(w, 500, "Updated song unavailable")
+		return
+	}
+	h.qualities(updated)
+	sendJSON(w, 200, updated)
 }

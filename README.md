@@ -17,8 +17,33 @@ Gunakan `GET /api/v1/health` di port 8085. File audio dan sampul lokal berada di
 | PORT | Default 8085 |
 | DATABASE_URL | URL PostgreSQL. Ketika kosong, backend memakai SQLite |
 | DB_PATH | Lokasi SQLite, default vynza.db |
+| VYNZA_UPLOAD_DIR | Direktori persisten berisi audio, covers dan profiles. Default uploads |
 | JWT_SECRET | Gunakan nilai acak stabil yang dikelola server. Jika kosong, sesi berakhir setelah restart |
 | VYNZA_SEED_ADMIN_PASSWORD dan VYNZA_SEED_USER_PASSWORD | Hanya dibaca saat mengisi SQLite kosong. Nilai acak digunakan bila tidak disetel |
+
+## Katalog permanen dan izin streaming
+
+Simpan DB_PATH dan VYNZA_UPLOAD_DIR di volume persisten dan cadangkan keduanya bersama. PostgreSQL menyimpan metadata dan izin. Audio yang diunggah sebagai file tetap berada di volume server. Untuk sumber URL, ketersediaan file bergantung pada penyedia asal. Gunakan penyimpanan privat untuk materi yang aksesnya perlu dibatasi. Jangan sajikan direktori audio melalui server statis.
+
+SQLite membuat tabel izin saat startup. Untuk PostgreSQL/Supabase, siapkan migrasi tambahan dari direktori Backend sebelum menggunakan versi ini. Perintah berikut mengubah database tujuan DATABASE_URL.
+
+```powershell
+go run -buildvcs=false ./cmd/migrate 003_licenses
+```
+
+Backend utama memerlukan tabel song_licenses. Semua lagu, termasuk entri lama, mulai dengan status pending jika belum ada catatan izin. Siapkan bukti sebelum beralih versi. AdminDashboard memakai katalog publik untuk daftar lagunya. Kelola entri pending melalui API admin dengan Authorization Bearer dan awalan /api/v1.
+
+| Metode dan jalur | Fungsi |
+| --- | --- |
+| GET /admin/licenses | Lihat ID lagu, judul, pemegang hak, referensi bukti, masa berlaku dan status pending, active, expired atau revoked |
+| PUT /admin/licenses/{id} | Catat atau perbarui izin streaming aktif setelah admin memeriksa kontrak. Pengajuan ulang mengaktifkan kembali izin yang dicabut |
+| DELETE /admin/licenses/{id} | Cabut izin dengan mempertahankan referensi bukti |
+
+Kirim JSON berisi holder (nama pemegang hak), evidence (referensi dokumen internal) dan expires_at (detik Unix UTC di masa depan). Admin bertanggung jawab memverifikasi cakupan izin. Model ini berlaku untuk seluruh pengguna tanpa pembatasan wilayah. Gunakan hanya untuk materi yang haknya mencakup seluruh wilayah layanan dan fitur aplikasi, termasuk unduhan jika tersedia.
+
+Pemutar memakai GET /songs/{id}/stream. Setiap permintaan baru memerlukan izin aktif. Pencabutan tidak menarik kembali salinan yang sudah diunduh, memutus respons yang sedang berjalan, atau menonaktifkan URL publik penyedia asal. Katalog preview sintetis di bawah memakai database terpisah untuk pengujian.
+
+Uji dengan `go test -count=1 -run TestAdminCatalogUpload ./cmd/api` untuk memeriksa unggahan, hak akses, persistensi setelah membuka ulang database, streaming Range, pencabutan dan kedaluwarsa.
 
 ## Katalog uji
 
@@ -52,7 +77,7 @@ Semua jalur diawali /api/v1. Gunakan Authorization Bearer untuk permintaan milik
 | GET /songs, /artists, /albums | Katalog dan filter |
 | GET /artists/{id}, /albums/{id} | Detail artis, album dan daftar lagu |
 | PUT /admin/songs/{id} | Judul dan genre wajib, lirik LRC opsional |
-| POST /admin/songs | Terbitkan lagu. Multipart menerima `audio` maksimal 128 MB, `cover` opsional maksimal 8 MB, serta judul, artis, album, durasi, dan genre |
+| POST /admin/songs | Tambahkan lagu untuk ditinjau. Multipart menerima `audio` maksimal 128 MB, `cover` opsional maksimal 8 MB, serta judul, artis, album, durasi, dan genre |
 | POST /admin/artists, POST /admin/albums | Tambah artis dan album |
 | PUT /admin/artists/{id}, PUT /admin/albums/{id} | Perbarui metadata artis dan album |
 | GET /songs/{id}/stream | Range dan pilihan quality untuk varian yang tersedia |

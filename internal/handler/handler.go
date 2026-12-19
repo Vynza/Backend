@@ -187,16 +187,23 @@ func (h *Handler) GetSongs(w http.ResponseWriter, r *http.Request) {
 	for i := range songs {
 		h.qualities(&songs[i])
 	}
-	sendJSON(w, http.StatusOK, songs)
+	sendJSON(w, http.StatusOK, h.published(songs))
 }
 
 func (h *Handler) GetSongByID(w http.ResponseWriter, r *http.Request, id int64) {
+	if !h.allowed(id) {
+		sendError(w, 404, "Song not found")
+		return
+	}
 	song, err := h.repo.GetSongByID(id)
 	if err != nil {
 		sendError(w, http.StatusNotFound, "Song not found")
 		return
 	}
 	h.qualities(song)
+	if h.cfg.RequireLicense {
+		song.AudioURL = streamURL(id)
+	}
 	sendJSON(w, http.StatusOK, song)
 }
 
@@ -213,6 +220,14 @@ func (h *Handler) qualities(song *model.Song) {
 }
 
 func (h *Handler) StreamSong(w http.ResponseWriter, r *http.Request, id int64) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if h.cfg.RequireLicense {
+		w.Header().Set("Cache-Control", "private, no-store")
+	}
+	if !h.allowed(id) {
+		sendError(w, 404, "Song not found")
+		return
+	}
 	song, err := h.repo.GetSongByID(id)
 	if err != nil {
 		sendError(w, http.StatusNotFound, "Song not found")
@@ -353,6 +368,8 @@ func (h *Handler) GetPlaylistDetails(w http.ResponseWriter, r *http.Request, id 
 		sendError(w, http.StatusNotFound, "Playlist not found")
 		return
 	}
+	p.Songs = h.published(p.Songs)
+	p.SongCount = len(p.Songs)
 	sendJSON(w, http.StatusOK, p)
 }
 
@@ -388,7 +405,7 @@ func (h *Handler) GetFavorites(w http.ResponseWriter, r *http.Request) {
 		sendError(w, http.StatusInternalServerError, "Failed to fetch favorites")
 		return
 	}
-	sendJSON(w, http.StatusOK, favs)
+	sendJSON(w, http.StatusOK, h.published(favs))
 }
 
 func (h *Handler) AddFavorite(w http.ResponseWriter, r *http.Request, songID int64) {

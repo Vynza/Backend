@@ -3,17 +3,19 @@ package config
 import (
 	"crypto/rand"
 	"os"
+	"path/filepath"
 
 	"github.com/joho/godotenv"
 )
 
 type Config struct {
-	Port         string
-	DBDriver     string // "sqlite" or "postgres" (for Supabase)
-	DBUrl        string // Supabase PostgreSQL connection string
-	JWTSecret    string
-	UploadAudio  string
-	UploadCovers string
+	RequireLicense bool
+	Port           string
+	DBDriver       string // "sqlite" or "postgres" (for Supabase)
+	DBUrl          string // Supabase PostgreSQL connection string
+	JWTSecret      string
+	UploadAudio    string
+	UploadCovers   string
 }
 
 func Load() *Config {
@@ -40,12 +42,17 @@ func Load() *Config {
 		}
 	}
 
+	uploads := os.Getenv("VYNZA_UPLOAD_DIR")
+	if uploads == "" {
+		uploads = "uploads"
+	}
 	return &Config{
-		Port:         port,
-		DBDriver:     dbDriver,
-		DBUrl:        dbUrl,
-		JWTSecret:    jwtSecret,
-		UploadAudio:  "uploads/audio",
-		UploadCovers: "uploads/covers",
+		RequireLicense: true,
+		Port:           port,
+		DBDriver:       dbDriver,
+		DBUrl:          dbUrl,
+		JWTSecret:      jwtSecret,
+		UploadAudio:    filepath.Join(uploads, "audio"),
+		UploadCovers:   filepath.Join(uploads, "covers"),
 	}
 }
