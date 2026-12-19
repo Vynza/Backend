@@ -21,6 +21,10 @@ Gunakan `GET /api/v1/health` di port 8085. File audio dan sampul lokal berada di
 | JWT_SECRET | Gunakan nilai acak stabil yang dikelola server. Jika kosong, sesi berakhir setelah restart |
 | VYNZA_SEED_ADMIN_PASSWORD dan VYNZA_SEED_USER_PASSWORD | Hanya dibaca saat mengisi SQLite kosong. Nilai acak digunakan bila tidak disetel |
 
+## Render Free
+
+Pilih Blueprint dari repo Vynza/Backend dengan render.yaml di root. Masukkan DATABASE_URL Supabase dengan TLS melalui dashboard Render saat setup. Gunakan session pooler yang mendukung IPv4. Render membuat JWT_SECRET. Pastikan migrasi 002_playback dan 003_licenses tersedia sebelum deploy. Verifikasi /api/v1/ready menghasilkan 204. Simpan audio dan gambar di storage persisten karena disk lokal Render Free bersifat sementara.
+
 ## Rilis Windows dan monitoring
 
 Letakkan WebApp dan Backend berdampingan. Jalankan `npm.cmd ci` di WebApp, lalu `.\release.ps1` di Backend. Paket di releases berisi vynza.exe, web dan serve.ps1. Gunakan folder rilis baru untuk setiap versi. Simpan JWT_SECRET stabil melalui lingkungan server. Untuk SQLite baru, tetapkan VYNZA_SEED_ADMIN_PASSWORD sebelum startup pertama.

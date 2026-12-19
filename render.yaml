@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: vynza-api
+    runtime: go
+    region: singapore
+    plan: free
+    branch: main
+    buildCommand: go build -buildvcs=false -o ./vynza-api ./cmd/api
+    startCommand: ./vynza-api
+    healthCheckPath: /api/v1/ready
+    envVars:
+      - key: GOTOOLCHAIN
+        value: auto
+      - key: VYNZA_BIND
+        value: 0.0.0.0
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true

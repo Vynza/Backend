@@ -22,6 +22,9 @@ import (
 
 func main() {
 	cfg := config.Load()
+	if os.Getenv("RENDER") == "true" && (cfg.DBDriver != "postgres" || os.Getenv("JWT_SECRET") == "") {
+		log.Fatal("Render requires DATABASE_URL and JWT_SECRET")
+	}
 
 	db, err := repository.NewDB(cfg.DBDriver, cfg.DBUrl)
 	if err != nil {
