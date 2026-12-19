@@ -39,6 +39,9 @@ func routes(cfg *config.Config, db *repository.DB) http.Handler {
 	// Static uploads directory serving
 	fsUploads := http.StripPrefix("/uploads/", http.FileServer(http.Dir("uploads")))
 	mux.Handle("/uploads/", fsUploads)
+	if cfg.UploadCovers != "" {
+		mux.Handle("/uploads/covers/", http.StripPrefix("/uploads/covers/", http.FileServer(http.Dir(cfg.UploadCovers))))
+	}
 
 	// API Router
 	mux.HandleFunc("/api/v1/health", func(w http.ResponseWriter, r *http.Request) {
@@ -209,6 +212,9 @@ func routes(cfg *config.Config, db *repository.DB) http.Handler {
 			http.Error(w, `{"error":"Method not allowed"}`, http.StatusMethodNotAllowed)
 		}
 	})))
+
+	mux.Handle("PUT /api/v1/admin/artists/{id}", adminAuth(http.HandlerFunc(h.UpdateArtist)))
+	mux.Handle("PUT /api/v1/admin/albums/{id}", adminAuth(http.HandlerFunc(h.UpdateAlbum)))
 
 	mux.Handle("/api/v1/admin/songs", adminAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {

@@ -52,6 +52,9 @@ Semua jalur diawali /api/v1. Gunakan Authorization Bearer untuk permintaan milik
 | GET /songs, /artists, /albums | Katalog dan filter |
 | GET /artists/{id}, /albums/{id} | Detail artis, album dan daftar lagu |
 | PUT /admin/songs/{id} | Judul dan genre wajib, lirik LRC opsional |
+| POST /admin/songs | Terbitkan lagu. Multipart menerima `audio` maksimal 128 MB, `cover` opsional maksimal 8 MB, serta judul, artis, album, durasi, dan genre |
+| POST /admin/artists, POST /admin/albums | Tambah artis dan album |
+| PUT /admin/artists/{id}, PUT /admin/albums/{id} | Perbarui metadata artis dan album |
 | GET /songs/{id}/stream | Range dan pilihan quality untuk varian yang tersedia |
 | GET /discovery | Tren tujuh hari serta rekomendasi bila token valid |
 | GET, POST /history | Riwayat dan pencatatan pemutaran |
