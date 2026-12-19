@@ -64,6 +64,8 @@ func TestAdminCatalogUpload(t *testing.T) {
 	userData, _ := json.Marshal(map[string]string{"email": "phase6@example.invalid", "username": "Listener", "password": password})
 	request("POST", "/api/v1/auth/register", "", "application/json", bytes.NewReader(userData), 201)
 	listener := auth("phase6@example.invalid", password)
+	request("GET", "/api/v1/ready", "", "", nil, 204)
+	request("GET", "/api/v1/admin/metrics", listener, "", nil, 403)
 
 	upload := func(token, album, cover string, status int) *httptest.ResponseRecorder {
 		t.Helper()
@@ -169,5 +171,13 @@ func TestAdminCatalogUpload(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(cfg.UploadAudio, filepath.Base(song.AudioURL))); !os.IsNotExist(err) {
 		t.Fatal("deleted audio still exists")
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	request("GET", "/api/v1/ready", "", "", nil, 503)
+	metrics := request("GET", "/api/v1/admin/metrics", admin, "", nil, 200)
+	if !strings.Contains(metrics.Body.String(), "vynza_errors_5xx_total 1\n") {
+		t.Fatal(metrics.Body.String())
 	}
 }

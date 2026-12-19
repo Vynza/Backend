@@ -21,6 +21,18 @@ Gunakan `GET /api/v1/health` di port 8085. File audio dan sampul lokal berada di
 | JWT_SECRET | Gunakan nilai acak stabil yang dikelola server. Jika kosong, sesi berakhir setelah restart |
 | VYNZA_SEED_ADMIN_PASSWORD dan VYNZA_SEED_USER_PASSWORD | Hanya dibaca saat mengisi SQLite kosong. Nilai acak digunakan bila tidak disetel |
 
+## Rilis Windows dan monitoring
+
+Letakkan WebApp dan Backend berdampingan. Jalankan `npm.cmd ci` di WebApp, lalu `.\release.ps1` di Backend. Paket di releases berisi vynza.exe, web dan serve.ps1. Gunakan folder rilis baru untuk setiap versi. Simpan JWT_SECRET stabil melalui lingkungan server. Untuk SQLite baru, tetapkan VYNZA_SEED_ADMIN_PASSWORD sebelum startup pertama.
+
+Jalankan `.\serve.ps1` dari folder paket. Alamat awal http://127.0.0.1:8085 melayani WebApp dan API di origin yang sama. PORT dan VYNZA_BIND mengatur listener. Untuk akses publik, pasang proxy HTTPS di depan listener lokal. Atur DATABASE_URL di lingkungan proses jika menggunakan PostgreSQL dan jalankan migrasi sebelum beralih versi. File .env di repo tidak ikut dikemas.
+
+SQLite dan unggahan default berada di folder data di samping folder versi. Saat mengganti versi, pertahankan folder data serta variabel lingkungan. Cadangkan data sebelum upgrade. Untuk rollback ke rilis dengan skema kompatibel, hentikan server dan jalankan serve.ps1 versi sebelumnya. Server memberi waktu 30 detik untuk menyelesaikan permintaan saat menerima sinyal penghentian.
+
+- GET /api/v1/health memeriksa proses. GET /api/v1/ready mengembalikan 204 jika tabel lisensi dapat diakses dalam dua detik, atau 503 jika gagal.
+- GET /api/v1/admin/metrics membutuhkan Bearer admin. Format teks Prometheus memuat jumlah permintaan API dan unggahan, respons 5xx, permintaan aktif, total durasi dalam detik, dan koneksi DB yang dipakai. Penghitung kembali ke nol saat restart. Durasi mencakup streaming. Gunakan pemantau eksternal untuk menyimpan riwayat dan memberi peringatan saat readiness gagal atau 5xx meningkat.
+- Server memuat bundel JS dan CSS saat startup, mengompresnya sekali untuk klien gzip, dan memberi cache satu tahun pada aset dengan hash. HTML dan sw.js selalu memerlukan validasi ulang.
+
 ## Katalog permanen dan izin streaming
 
 Simpan DB_PATH dan VYNZA_UPLOAD_DIR di volume persisten dan cadangkan keduanya bersama. PostgreSQL menyimpan metadata dan izin. Audio yang diunggah sebagai file tetap berada di volume server. Untuk sumber URL, ketersediaan file bergantung pada penyedia asal. Gunakan penyimpanan privat untuk materi yang aksesnya perlu dibatasi. Jangan sajikan direktori audio melalui server statis.

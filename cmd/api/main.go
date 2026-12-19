@@ -1,12 +1,16 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"net/http"
+	"os"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"vynza-backend/internal/config"
@@ -28,12 +32,33 @@ func main() {
 		log.Fatal("License registry unavailable. Check server permissions and migration 003_licenses.")
 	}
 
-	addr := fmt.Sprintf(":%s", cfg.Port)
+	addr := fmt.Sprintf("%s:%s", os.Getenv("VYNZA_BIND"), cfg.Port)
+	handler := routes(cfg, db)
+	if dir := os.Getenv("VYNZA_WEB_DIR"); dir != "" {
+		web, err := webFiles(dir, handler)
+		if err != nil {
+			log.Fatal(err)
+		}
+		handler = web
+	}
 	log.Printf("[VYNZA BACKEND] Server listening on %s", addr)
-	server := &http.Server{Addr: addr, Handler: routes(cfg, db), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second}
-	if err := server.ListenAndServe(); err != nil {
+	server := &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	done := make(chan struct{})
+	go func() {
+		<-ctx.Done()
+		defer close(done)
+		timeout, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := server.Shutdown(timeout); err != nil {
+			log.Printf("Shutdown: %v", err)
+		}
+	}()
+	if err := server.ListenAndServe(); err != http.ErrServerClosed {
 		log.Fatalf("Server terminated: %v", err)
 	}
+	<-done
 }
 
 func routes(cfg *config.Config, db *repository.DB) http.Handler {
@@ -252,5 +277,5 @@ func routes(cfg *config.Config, db *repository.DB) http.Handler {
 		http.NotFound(w, r)
 	})))
 
-	return middleware.CORS(mux)
+	return monitor(mux, db, adminAuth)
 }
